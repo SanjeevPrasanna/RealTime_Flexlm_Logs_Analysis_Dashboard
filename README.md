@@ -66,7 +66,7 @@ FlexLM Log Files
 ### 1. Clone and configure
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/OctoBotJr/RealTime_Flexlm_Logs_Analysis_Dashboard.git
 cd RealTimeLicenseMonitoringTool
 ```
 
