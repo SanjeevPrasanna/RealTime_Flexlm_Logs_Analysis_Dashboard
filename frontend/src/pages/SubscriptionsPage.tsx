@@ -1,279 +1,205 @@
 import { useState, useEffect } from "react";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  LineChart,
-  Line,
+  AreaChart,
+  Area,
   XAxis,
-  YAxis,
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import dayjs from "dayjs";
-
-interface Feature {
-  feature: string;
-  daemon: string;
-  total: number;
-  inUse: number;
-  users: string[];
-}
-
-interface HourlyData {
-  hour: string;
-  count: number;
-}
-
-interface UserActivity {
-  user: string;
-  feature: string;
-  accessTime: string;
-  duration: string;
-}
+import { Package, Users, Activity, Clock } from "lucide-react";
+import { getJSON } from "@/lib/api";
+import {
+  PageShell,
+  PageHeader,
+  StatCard,
+  SectionCard,
+  LoadingScreen,
+  ErrorState,
+  EmptyState,
+  VendorBadge,
+} from "@/components/ui/primitives";
 
 const SubscriptionsPage = () => {
-  const [timeRange, setTimeRange] = useState("24h");
-  const [featuresData, setFeaturesData] = useState<Feature[]>([]);
-  const [hourlyData, setHourlyData] = useState<HourlyData[]>([]);
-  const [userActivityData, setUserActivityData] = useState<UserActivity[]>([]);
+  const [features, setFeatures] = useState<any[]>([]);
+  const [hourly, setHourly] = useState<any[]>([]);
+  const [activity, setActivity] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchData = async () => {
+    try {
+      const data = await getJSON("/services/getSubsPageData");
+      setFeatures(data.features || []);
+      setHourly(data.hourlyData || []);
+      setActivity(data.userActivity || []);
+      setError(null);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    async function fetchData() {
-      try {
-        const res = await fetch(
-          "http://localhost:3000/services/getSubsPageData",
-        );
-        const data = await res.json();
-
-        setFeaturesData(data.features || []);
-        setHourlyData(data.hourlyData || []);
-        setUserActivityData(data.userActivity || []);
-      } catch (error) {
-        console.error("Failed to fetch subscriptions data:", error);
-      }
-    }
     fetchData();
-
-    const interval = setInterval(() => {
-      fetchData();
-    }, 30000);
-    return () => clearInterval(interval);
+    const t = setInterval(fetchData, 30000);
+    return () => clearInterval(t);
   }, []);
+
+  const totalInUse = features.reduce((s, f) => s + Number(f.inUse || 0), 0);
+  const activeUsers = new Set(activity.map((a) => a.user)).size;
+  const peak = Math.max(0, ...hourly.map((h) => Number(h.count) || 0));
+
+  if (loading) return <LoadingScreen label="Loading features" />;
+  if (error && !features.length)
+    return (
+      <PageShell>
+        <PageHeader eyebrow="Inventory" title="Features" />
+        <SectionCard>
+          <ErrorState message={error} onRetry={fetchData} />
+        </SectionCard>
+      </PageShell>
+    );
+
   return (
-    <div className="flex flex-col max-h-screen scroll-auto bg-gray-950 text-gray-100">
-      <main className="flex-1 p-6 space-y-6 overflow-auto">
-        {/* 24h Usage Chart */}
-        <Card className="bg-gray-900 border-gray-800">
-          <CardHeader className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-            <div>
-              <CardTitle className="text-white text-lg">
-                24-Hour Usage Overview
-              </CardTitle>
-              <CardDescription className="text-gray-400">
-                Hourly usage pattern for {dayjs().format("MMMM D, YYYY")}
-              </CardDescription>
-            </div>
-            {/* <div className="flex gap-2"> */}
-            {/*   {["24h"].map((range) => ( */}
-            {/*     <Button */}
-            {/*       key={range} */}
-            {/*       size="sm" */}
-            {/*       variant={timeRange === range ? "default" : "outline"} */}
-            {/*       onClick={() => setTimeRange(range)} */}
-            {/*       className={ */}
-            {/*         timeRange === range */}
-            {/*           ? "bg-blue-600 text-white" */}
-            {/*           : "bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700" */}
-            {/*       } */}
-            {/*     > */}
-            {/*       { "Today" } */}
-            {/*     </Button> */}
-            {/*   ))} */}
-            {/* </div> */}
-          </CardHeader>
+    <PageShell>
+      <PageHeader
+        eyebrow="Inventory"
+        title="Features"
+        subtitle="Feature subscriptions and active sessions"
+      />
 
-          <CardContent>
-            <div className="h-[300px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={hourlyData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                  <XAxis
-                    dataKey="hour"
-                    stroke="#9CA3AF"
-                    tick={{ fill: "#9CA3AF", fontSize: 12 }}
-                    type="category"
-                    interval={0} // show all labels
-                  />
-                  <YAxis
-                    stroke="#9CA3AF"
-                    tick={{ fill: "#9CA3AF", fontSize: 12 }}
-                    domain={[0, "auto"]} // start from 0, auto-scale max
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1F2937",
-                      border: "1px solid #374151",
-                      borderRadius: "6px",
-                      color: "#fff",
-                    }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="count"
-                    stroke="#3B82F6"
-                    strokeWidth={2.5}
-                    dot={{ r: 3, fill: "#3B82F6" }}
-                    activeDot={{ r: 5 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="stagger mb-4 grid grid-cols-2 gap-3 sm:mb-6 sm:gap-4 lg:grid-cols-4">
+        <StatCard label="In Use" value={totalInUse} icon={Activity} accent="accent" />
+        <StatCard
+          label="Features"
+          value={features.length}
+          icon={Package}
+          accent="good"
+        />
+        <StatCard
+          label="Active Users"
+          value={activeUsers}
+          icon={Users}
+          accent="violet"
+        />
+        <StatCard label="Peak / Hour" value={peak} icon={Clock} accent="warn" />
+      </div>
 
-        <Card className="bg-gray-900 border-gray-800">
-          <CardHeader>
-            <CardTitle className="text-white text-lg">
-              Feature Subscriptions
-            </CardTitle>
-            <CardDescription className="text-gray-400">
-              Current usage and availability overview
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {/* Scrollable area for table */}
-            <div className="h-auto overflow-y-auto">
-              <Table className="min-w-full">
-                <TableHeader className="sticky top-0 bg-gray-900 z-10">
-                  <TableRow className="border-gray-800">
-                    <TableHead className="text-gray-300 w-1/6">
-                      Feature
-                    </TableHead>
-                    {/* <TableHead className="text-gray-300">Total</TableHead> */}
-                    <TableHead className="text-gray-300 w-1/7">
-                      In Use
-                    </TableHead>
-                    {/* <TableHead className="text-gray-300">Available</TableHead> */}
-                    <TableHead className="text-gray-300 w-5/8">Users</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {featuresData.map((row) => (
-                    <TableRow
-                      key={row.feature + row.daemon}
-                      className="border-gray-800 hover:bg-gray-800/70"
-                    >
-                      <TableCell className="font-medium text-gray-200">
-                        {row.feature}
-                      </TableCell>
-                      {/* <TableCell className="text-white">{row.total}</TableCell> */}
-                      <TableCell className="text-yellow-400">
-                        {row.inUse}
-                      </TableCell>
-                      {/* <TableCell className="text-green-400"> */}
-                      {/*   {row.total - row.inUse} */}
-                      {/* </TableCell> */}
-                      {/* Horizontally scrollable user badges */}
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1 max-w-[300px]">
-                          {row.users.slice(0, row.users.length).map((user) => (
-                            <Badge
-                              key={user}
-                              className="bg-gray-700 text-gray-200 hover:bg-gray-600 whitespace-nowrap text-xs"
-                            >
-                              {user}
-                            </Badge>
-                          ))}
-                          {/* {row.users.length > 9 && ( */}
-                          {/*   <Badge className="bg-gray-700 text-gray-300 whitespace-nowrap text-xs"> */}
-                          {/*     +{row.users.length - 9} */}
-                          {/*   </Badge> */}
-                          {/* )} */}
-                        </div>
-                      </TableCell>{" "}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
+      <SectionCard
+        title="Usage Over 24h"
+        description="Concurrent features in use"
+        className="mb-4 sm:mb-6"
+      >
+        <div className="h-[240px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={hourly} margin={{ left: 4, right: 8, top: 10 }}>
+              <defs>
+                <linearGradient id="subArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0a84ff" stopOpacity={0.3} />
+                  <stop offset="100%" stopColor="#0a84ff" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid vertical={false} stroke="rgba(142,142,147,0.16)" />
+              <XAxis
+                dataKey="hour"
+                tickLine={false}
+                axisLine={false}
+                tickMargin={10}
+                minTickGap={24}
+                tick={{ fill: "#8e8e93", fontSize: 11 }}
+              />
+              <Tooltip
+                cursor={{ stroke: "rgba(142,142,147,0.30)" }}
+                contentStyle={{
+                  background: "var(--color-surface-2)",
+                  border: "1px solid var(--color-hairline-strong)",
+                  borderRadius: 12,
+                  color: "var(--color-ink)",
+                }}
+              />
+              <Area
+                type="monotone"
+                dataKey="count"
+                stroke="#0a84ff"
+                strokeWidth={2.5}
+                fill="url(#subArea)"
+                animationDuration={700}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      </SectionCard>
 
-        {/* User Activity */}
-        <Card className=" bg-gray-900 border-gray-800">
-          <CardHeader>
-            <CardTitle className="text-white text-lg">User Activity</CardTitle>
-            <CardDescription className="text-gray-400">
-              Detailed user feature access history
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="h-auto overflow-y-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="border-gray-800">
-                    <TableHead className="text-gray-300">User</TableHead>
-                    <TableHead className="text-gray-300">Feature</TableHead>
-                    <TableHead className="text-gray-300">Access Time</TableHead>
-                    <TableHead className="text-gray-300">Duration</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {userActivityData
-                    .filter((row) => Number(row.duration.substring(0, 1)) > 0)
-                    .map((row, idx) => (
-                      <TableRow
-                        key={idx}
-                        className="border-gray-800 hover:bg-gray-800/70"
-                      >
-                        <TableCell className="font-medium text-white">
-                          {row.user}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className="border-gray-700 text-gray-200"
-                          >
-                            {row.feature}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-gray-200">
-                          {row.accessTime}
-                        </TableCell>
-                        <TableCell
-                          className={
-                            Number(row.duration.substring(0, 1)) > 0
-                              ? "text-green-400"
-                              : "text-gray-200"
-                          }
-                        >
-                          {row.duration}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
-      </main>
-    </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
+        <SectionCard
+          title="Feature Subscriptions"
+          description={`${features.length} in use`}
+          bodyClassName={features.length ? "p-0" : undefined}
+        >
+          {features.length === 0 ? (
+            <EmptyState icon={Package} title="No active features" />
+          ) : (
+            <ul className="max-h-[420px] divide-y divide-[var(--color-hairline)] overflow-y-auto">
+              {features.map((f) => (
+                <li
+                  key={`${f.daemon}-${f.feature}`}
+                  className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[var(--fill-1)] sm:px-6"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="truncate text-sm font-medium text-[var(--color-ink)]">
+                      {f.feature}
+                    </span>
+                    <VendorBadge name={f.daemon} />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="text-[11px] text-[var(--color-ink-faint)]">
+                      {(f.users || []).length} users
+                    </span>
+                    <span className="tnum text-sm font-semibold text-[var(--color-ink)]">
+                      {f.inUse}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+
+        <SectionCard
+          title="Active Sessions"
+          description={`${activity.length} live sessions`}
+          bodyClassName={activity.length ? "p-0" : undefined}
+        >
+          {activity.length === 0 ? (
+            <EmptyState icon={Users} title="No active sessions" />
+          ) : (
+            <ul className="max-h-[420px] divide-y divide-[var(--color-hairline)] overflow-y-auto">
+              {activity.map((a, i) => (
+                <li
+                  key={`${a.user}-${a.feature}-${i}`}
+                  className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[var(--fill-1)] sm:px-6"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-[var(--color-ink)]">
+                      {a.user}
+                    </p>
+                    <p className="truncate text-xs text-[var(--color-ink-faint)]">{a.feature}</p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="tnum text-sm font-semibold text-[var(--color-ink)]">
+                      {a.duration}
+                    </p>
+                    <p className="text-[11px] text-[var(--color-ink-faint)]">{a.accessTime}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+      </div>
+    </PageShell>
   );
 };
 

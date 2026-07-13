@@ -706,6 +706,130 @@ async function getTopUsers() {
   return { topUsers, bottomUsers };
 }
 
+// Analytics overview — derived insights, all from existing flexlm_logs
+async function getAnalyticsOverview() {
+  const num = (v) => Number(v) || 0;
+
+  // 1) Headline counts for today
+  const countsQuery = `
+    SELECT
+      countIf(operation = 'OUT')      AS checkouts,
+      countIf(operation = 'IN')       AS checkins,
+      countIf(operation = 'DENIED')   AS denials,
+      countIf(operation = 'QUEUED')   AS queued,
+      count(DISTINCT user)            AS unique_users,
+      count(DISTINCT feature)         AS active_features,
+      count(DISTINCT daemon)          AS active_vendors
+    FROM flexlm_logs
+    WHERE toDate(event_time) = today()
+  `;
+
+  // 2) Peak checkout hour today
+  const peakQuery = `
+    SELECT toHour(event_time) AS hour, countIf(operation = 'OUT') AS c
+    FROM flexlm_logs
+    WHERE toDate(event_time) = today()
+    GROUP BY hour
+    ORDER BY c DESC
+    LIMIT 1
+  `;
+
+  // 3) Average session length (OUT->IN paired by handle) in minutes
+  const durationQuery = `
+    SELECT round(avg(dur), 1) AS avg_min, count() AS sessions
+    FROM (
+      SELECT
+        dateDiff('minute',
+          minIf(event_time, operation = 'OUT'),
+          maxIf(event_time, operation = 'IN')
+        ) AS dur
+      FROM flexlm_logs
+      WHERE toDate(event_time) = today() AND operation IN ('OUT', 'IN')
+      GROUP BY handle, feature, user
+      HAVING countIf(operation = 'OUT') > 0
+         AND countIf(operation = 'IN') > 0
+         AND dur > 0
+    )
+  `;
+
+  // 4) Top features today (demand + contention)
+  const topFeaturesQuery = `
+    SELECT
+      feature,
+      daemon,
+      countIf(operation = 'OUT')    AS checkouts,
+      countIf(operation = 'DENIED') AS denials,
+      count(DISTINCT user)          AS users
+    FROM flexlm_logs
+    WHERE toDate(event_time) = today()
+    GROUP BY feature, daemon
+    HAVING checkouts > 0
+    ORDER BY checkouts DESC
+    LIMIT 6
+  `;
+
+  // 5) Hourly checkout curve today (24 buckets)
+  const hourlyQuery = `
+    SELECT toHour(event_time) AS hour, countIf(operation = 'OUT') AS c
+    FROM flexlm_logs
+    WHERE toDate(event_time) = today()
+    GROUP BY hour
+    ORDER BY hour ASC
+  `;
+
+  const [countsR, peakR, durR, topR, hourlyR] = await Promise.all([
+    client.query({ query: countsQuery, format: "JSONEachRow" }),
+    client.query({ query: peakQuery, format: "JSONEachRow" }),
+    client.query({ query: durationQuery, format: "JSONEachRow" }),
+    client.query({ query: topFeaturesQuery, format: "JSONEachRow" }),
+    client.query({ query: hourlyQuery, format: "JSONEachRow" }),
+  ]);
+
+  const [counts = {}] = await countsR.json();
+  const [peak = {}] = await peakR.json();
+  const [dur = {}] = await durR.json();
+  const topRaw = await topR.json();
+  const hourlyRaw = await hourlyR.json();
+
+  const checkouts = num(counts.checkouts);
+  const denials = num(counts.denials);
+  const attempts = checkouts + denials;
+  const denialRate = attempts > 0 ? (denials / attempts) * 100 : 0;
+
+  const hourlyCheckouts = Array.from({ length: 24 }, (_, i) => {
+    const row = hourlyRaw.find((h) => Number(h.hour) === i);
+    return num(row && row.c);
+  });
+
+  const topFeatures = topRaw.map((f) => ({
+    feature: f.feature,
+    vendor: String(f.daemon || "").toLowerCase(),
+    checkouts: num(f.checkouts),
+    denials: num(f.denials),
+    users: num(f.users),
+  }));
+
+  return {
+    checkouts,
+    checkins: num(counts.checkins),
+    denials,
+    queued: num(counts.queued),
+    uniqueUsers: num(counts.unique_users),
+    activeFeatures: num(counts.active_features),
+    activeVendors: num(counts.active_vendors),
+    denialRate: Number(denialRate.toFixed(1)),
+    peakHour:
+      peak.hour !== undefined
+        ? `${String(num(peak.hour)).padStart(2, "0")}:00`
+        : "—",
+    peakHourCount: num(peak.c),
+    avgSessionMinutes: num(dur.avg_min),
+    sessionsCompleted: num(dur.sessions),
+    topFeatures,
+    hourlyCheckouts,
+  };
+}
+
 module.exports = {
   getDailyActiveCountsLast30Days,
   getActiveVendors,
@@ -715,4 +839,5 @@ module.exports = {
   getWaitPageData,
   getLivePageData,
   getTopUsers,
+  getAnalyticsOverview,
 };

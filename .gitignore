@@ -1,6 +1,49 @@
-./node_modules
+# Dependencies
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+node-consumer/node_modules/
+
+# Environment files
 .env
-./logs/flexlm-all-scenarios.log
-./logs/flb_tails.db
-./frontend/node_modules/
-./backend/node_modules/
+*.env
+backend/.env
+node-consumer/.env
+
+# Build artifacts
+frontend/dist/
+
+# Log files & runtime data
+logs/*.log
+logs/*.db
+logs/*.txt
+fluent-bit/*.db
+*.db
+
+# ClickHouse local data dumps
+store/
+metadata/
+
+# OS artifacts
+.DS_Store
+**/.DS_Store
+
+# Sample data / archives
+EDA_Sample_Log.zip
+EDA_Sample_Log/
+
+# Internal planning / scratch docs
+CONTEXT_FOR_NEXT_CLAUDE.md
+V2_DEPLOYMENT_GUIDE.md
+QUICK_START.md
+readme.md
+
+# Preprocessed configs
+preprocessed_configs/
+
+# Misc
+uuid
+.claude/
+
+# Lock files (optional — include if you want reproducible installs)
+# package-lock.json

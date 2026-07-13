@@ -9,7 +9,7 @@ import { Routes, Route } from "react-router-dom";
 
 function App() {
   return (
-    <div className="bg-grey-900">
+    <div className="min-h-screen bg-[var(--color-app)] text-[var(--color-ink)]">
       <Navbar />
       <Routes>
         <Route path="/" element={<HomePage />}></Route>

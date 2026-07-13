@@ -7,23 +7,62 @@ services:
       - "9092:9092"
       - "9093:9093"
     environment:
-    
       KAFKA_PROCESS_ROLES: "broker,controller"
       KAFKA_NODE_ID: 1
       KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
-      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://localhost:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
       KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
-      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
       KAFKA_LOG_DIRS: "/tmp/kraft-combined-logs"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-
-    
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_RETENTION_MS: 604800000
     volumes:
       - kafka-data:/var/lib/kafka
+    networks:
+      - flexlm-network
+    restart: unless-stopped
+
+  # Fluent Bit - Log Shipper
+  fluent-bit:
+    image: fluent/fluent-bit:3.0
+    container_name: fluent-bit
+    volumes:
+      - ../fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf
+      - ../fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf
+      - ../fluent-bit/enrich.lua:/fluent-bit/scripts/enrich.lua
+      - ../logs:/var/log/flexlm:ro
+      - fluent-bit-storage:/var/log
+    ports:
+      - "2020:2020"
+    depends_on:
+      - kafka
+    networks:
+      - flexlm-network
+    restart: unless-stopped
+
+  # Node ClickHouse Consumer
+  consumer:
+    build:
+      context: ../node-consumer
+      dockerfile: Dockerfile
+    container_name: flexlm-consumer
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_DB: flexlm
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+    depends_on:
+      - kafka
+      - clickhouse
+    networks:
+      - flexlm-network
     restart: unless-stopped
 
   # ClickHouse Service
@@ -31,12 +70,12 @@ services:
     image: clickhouse/clickhouse-server:24.3
     container_name: clickhouse
     ports:
-      - "8123:8123" # HTTP 
+      - "8123:8123" # HTTP
       - "9000:9000" # TCP
     environment:
       CLICKHOUSE_DB: flexlm
-      CLICKHOUSE_USER: admin
-      CLICKHOUSE_PASSWORD: admin123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - clickhouse-data:/var/lib/clickhouse
@@ -57,6 +96,7 @@ services:
 volumes:
   kafka-data:
   clickhouse-data:
+  fluent-bit-storage:
 
 networks:
   flexlm-network:
