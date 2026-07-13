@@ -1,116 +1,116 @@
-import React from "react";
-import { Clock, TrendingUp, TrendingDown } from "lucide-react";
+import { TrendingUp, TrendingDown, Users } from "lucide-react";
 import { useDayState } from "../pages/HomePage";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  SectionCard,
+  EmptyState,
+  type Accent,
+} from "@/components/ui/primitives";
+import { cn } from "@/lib/utils";
 
-const UserUsageTable = ({ title, users, icon: Icon, trend = "up" }) => {
-  const gradientColors =
-    trend === "up"
-      ? "from-emerald-500/10 to-cyan-500/10"
-      : "from-orange-500/10 to-red-500/10";
+type User = { user: string; cnt: number | string };
 
-  const iconColor = trend === "up" ? "text-emerald-400" : "text-orange-400";
+const UserList = ({
+  title,
+  users,
+  icon: Icon,
+  accent,
+}: {
+  title: string;
+  users: User[];
+  icon: React.ComponentType<{ className?: string }>;
+  accent: Accent;
+}) => {
+  const max = Math.max(1, ...users.map((u) => Number(u.cnt)));
+  const accentHex =
+    accent === "good" ? "#30d158" : accent === "warn" ? "#ff9f0a" : "#0a84ff";
 
   return (
-    <Card className="bg-gradient-to-br from-gray-900 to-gray-800 border-gray-700 shadow-2xl h-full flex flex-col">
-      <CardHeader className="border-b border-gray-700/50 pb-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="text-white text-xl font-semibold tracking-tight flex items-center gap-2">
-              {Icon && <Icon className={`w-5 h-5 ${iconColor}`} />}
-              {title}
-            </CardTitle>
-            <CardDescription className="text-gray-400 text-sm mt-1">
-              (Last 30 Days)
-            </CardDescription>
-          </div>
+    <SectionCard
+      title={title}
+      description="Checkouts · last 30 days"
+      right={
+        <div
+          className={cn(
+            "grid h-8 w-8 place-items-center rounded-xl",
+            accent === "good" ? "bg-[#30d158]/12" : "bg-[#ff9f0a]/12",
+          )}
+        >
+          <Icon
+            className={cn(
+              "h-4 w-4",
+              accent === "good" ? "text-[#30d158]" : "text-[#ff9f0a]",
+            )}
+          />
         </div>
-      </CardHeader>
-
-      <CardContent className="flex-1 overflow-hidden p-0">
-        <div className="overflow-y-auto max-h-[400px] scrollbar-thin scrollbar-thumb-gray-700 scrollbar-track-gray-900">
-          <Table>
-            <TableHeader className=" bg-gray-800/90 backdrop-blur-sm z-10">
-              <TableRow className="border-gray-700 hover:bg-transparent">
-                <TableHead className="text-gray-400 font-semibold w-12 text-center">
-                  #
-                </TableHead>
-                <TableHead className="text-gray-400  font-semibold">
-                  User
-                </TableHead>
-                <TableHead className="text-gray-400 font-semibold text-right">
-                  Checkouts
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {users.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={3}
-                    className="text-center py-8 text-gray-500"
-                  >
-                    No data available
-                  </TableCell>
-                </TableRow>
-              ) : (
-                users.map((user, index) => (
-                  <TableRow
-                    key={user.user}
-                    className="border-gray-700/50 hover:bg-gray-800/40 transition-colors group"
-                  >
-                    <TableCell className="text-center text-gray-500 font-mono text-sm">
-                      {index + 1}
-                    </TableCell>
-                    <TableCell className="font-medium text-white group-hover:text-emerald-400 transition-colors">
-                      {user.user}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span className="text-gray-300 font-semibold text-lg">
-                        {Number(user.cnt).toLocaleString()}
-                      </span>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </CardContent>
-    </Card>
+      }
+      bodyClassName="p-0"
+    >
+      {users.length === 0 ? (
+        <EmptyState icon={Users} title="No user activity" accent="neutral" />
+      ) : (
+        <ul className="max-h-[380px] divide-y divide-[var(--color-hairline)] overflow-y-auto">
+          {users.map((u, i) => {
+            const pct = (Number(u.cnt) / max) * 100;
+            return (
+              <li
+                key={u.user}
+                className="group relative flex items-center gap-3 px-5 py-3 transition-colors hover:bg-[var(--fill-1)] sm:px-6"
+              >
+                <span
+                  className={cn(
+                    "tnum grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-bold",
+                    i < 3
+                      ? "bg-[var(--fill-3)] text-[var(--color-ink)]"
+                      : "text-[var(--color-ink-faint)]",
+                  )}
+                >
+                  {i + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-[var(--color-ink)]">
+                    {u.user}
+                  </p>
+                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--fill-2)]">
+                    <div
+                      className="h-full rounded-full transition-all duration-700"
+                      style={{
+                        width: `${pct}%`,
+                        background: accentHex,
+                      }}
+                    />
+                  </div>
+                </div>
+                <span className="tnum shrink-0 text-sm font-semibold text-[var(--color-ink)]">
+                  {Number(u.cnt).toLocaleString()}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SectionCard>
   );
 };
 
 const UserUsageTables = () => {
-  const { topUsers, bottomUsers } = useDayState();
+  const { topUsers, bottomUsers } = useDayState() as {
+    topUsers: User[];
+    bottomUsers: User[];
+  };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
-      <UserUsageTable
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
+      <UserList
         title="Most Active Users"
         users={topUsers}
         icon={TrendingUp}
-        trend="up"
+        accent="good"
       />
-      <UserUsageTable
+      <UserList
         title="Least Active Users"
         users={bottomUsers}
         icon={TrendingDown}
-        trend="down"
+        accent="warn"
       />
     </div>
   );

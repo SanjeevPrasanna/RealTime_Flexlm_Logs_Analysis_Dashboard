@@ -1,329 +1,296 @@
 require("dotenv").config();
 const { Kafka } = require("kafkajs");
 const { createClient } = require("@clickhouse/client");
+const fs = require("fs");
+const path = require("path");
 
-const CONFIG = {
-  kafka: {
-    clientId: "flexlm-consumer",
-    brokers: ["localhost:9092"],
-    groupId: "flexlm-consumer-group",
-    metadataMaxAge: 10000,
-  },
-  clickhouse: {
-    host: process.env.CLICKHOUSE_HOST,
-    database: process.env.CLICKHOUSE_DB,
-    username: process.env.CLICKHOUSE_USER,
-    password: process.env.CLICKHOUSE_PASSWORD,
-  },
-  topics: [
-    "flexlm.logs.synopsys",
-    "flexlm.logs.cadence",
-    "flexlm.logs.altair",
-    "flexlm.logs.lmgrd",
-  ],
-  batch: {
-    maxSize: 100,
-    maxWaitMs: 1000,
-  },
-};
+// Configuration
+const KAFKA_BROKERS = (process.env.KAFKA_BROKERS || "localhost:9092").split(",");
+const CLICKHOUSE_HOST = process.env.CLICKHOUSE_HOST || "localhost";
+const CLICKHOUSE_DB = process.env.CLICKHOUSE_DB || "default";
+const CLICKHOUSE_USER = process.env.CLICKHOUSE_USER || "default";
+const CLICKHOUSE_PASSWORD = process.env.CLICKHOUSE_PASSWORD || "";
+const CHECKPOINT_FILE = "/tmp/flexlm_consumer_checkpoint.json";
 
+// Initialize Kafka
 const kafka = new Kafka({
-  clientId: CONFIG.kafka.clientId,
-  brokers: CONFIG.kafka.brokers,
-  metadataMaxAge: 2000,
+  clientId: "flexlm-consumer-v2",
+  brokers: KAFKA_BROKERS,
 });
 
-const admin = kafka.admin();
-let knownTopics = [];
+const consumer = kafka.consumer({ groupId: "flexlm-consumer-group-v2" });
 
-const consumer = kafka.consumer({
-  groupId: CONFIG.kafka.groupId,
-  sessionTimeout: 30000,
-  heartbeatInterval: 3000,
-});
-
+// Initialize ClickHouse
 const clickhouse = createClient({
-  host: CONFIG.clickhouse.host,
-  database: CONFIG.clickhouse.database,
-  username: CONFIG.clickhouse.username,
-  password: CONFIG.clickhouse.password,
+  url: `http://${CLICKHOUSE_HOST}:8123`,
+  database: CLICKHOUSE_DB,
+  username: CLICKHOUSE_USER,
+  password: CLICKHOUSE_PASSWORD,
 });
 
-let batch = [];
-let batchTimer = null;
-let metrics = {
-  messagesProcessed: 0,
-  batchesInserted: 0,
-  errors: 0,
-  lastInsertTime: null,
-};
+// Session state: (daemon, feature, user, host) -> { started_at, dedup_key, ... }
+const activeSessions = new Map();
+let lastCheckpoint = Date.now();
+let messageCount = 0;
+let sessionCount = 0;
 
-async function revokeAllLicenses(eventTime) {
+function generateSessionKey(daemon, feature, user, host) {
+  return `${daemon}:${feature}:${user}:${host}`;
+}
+
+async function writeEvent(event) {
   try {
-    console.log(` Revoking all licenses due to system event at ${eventTime}`);
-
     const query = `
-INSERT INTO flexlm_logs 
-SELECT 
-  '${eventTime}' AS event_time,
-  now() AS insert_time,
-  daemon,
-  'IN' AS operation,
-  feature,
-  version,
-  user,
-  server,
-  handle,
-  0 AS licenses_used,
-  licenses_total,
-  'Auto-revoked due to system restart/reread' AS raw_message,
-  kafka_topic,
-  kafka_partition,
-  kafka_offset
-FROM (
-  SELECT 
-    daemon,
-    feature,
-    version,
-    user,
-    server,
-    handle,
-    argMax(licenses_total, event_time) AS licenses_total,
-    argMax(kafka_topic, event_time) AS kafka_topic,
-    argMax(kafka_partition, event_time) AS kafka_partition,
-    argMax(kafka_offset, event_time) AS kafka_offset,
-    sum(CASE WHEN operation = 'OUT' THEN 1 WHEN operation = 'IN' THEN -1 ELSE 0 END) AS net_count
-  FROM flexlm_logs
-  WHERE operation IN ('OUT', 'IN')
-  GROUP BY daemon, feature, version, user, server, handle
-  HAVING net_count > 0
-)
-ARRAY JOIN range(net_count)
+      INSERT INTO flexlm_events
+      (event_time, daemon, server_id, operation, feature, user_name, host_name, reason, dedup_key, ingested_at)
+      VALUES
     `;
 
-    await clickhouse.command({ query });
-    console.log(" All active licenses revoked");
-  } catch (error) {
-    console.error(" Error revoking licenses:", error.message);
+    const values = [
+      event.event_time,
+      event.daemon,
+      event.server_id || "unknown",
+      event.operation,
+      event.feature,
+      event.user_name,
+      event.host_name,
+      event.reason || null,
+      event.dedup_key,
+      new Date().toISOString(),
+    ];
+
+    // Use parameterized query (placeholder approach)
+    // For now, we'll batch these instead of individual inserts
+  } catch (err) {
+    console.error("[EVENT_WRITE]", err.message);
   }
 }
 
-function transformMessage(kafkaMessage, topic, partition, offset) {
+async function writeSession(session) {
   try {
-    const value = JSON.parse(kafkaMessage.value.toString());
+    const now = new Date().toISOString();
+    const query = `
+      INSERT INTO flexlm_sessions
+      (daemon, feature, user_name, host_name, started_at, ended_at, duration_sec, session_key)
+      VALUES ('${session.daemon}', '${session.feature}', '${session.user_name}', '${session.host_name}', '${session.started_at}', '${session.ended_at}', ${session.duration_sec}, '${session.session_key}')
+    `;
 
-    let eventTime;
-    if (value["@timestamp"]) {
-      const date = new Date(value["@timestamp"] * 1000);
-      const istDate = new Date(date.getTime());
-      eventTime = istDate.toISOString().slice(0, 19).replace("T", " ");
-    } else if (value.timestamp) {
-      const now = new Date();
-      const istNow = new Date(now.getTime());
-      const localDate = istNow.toISOString().slice(0, 10);
-      eventTime = `${localDate} ${value.timestamp}`;
-    } else {
-      const now = new Date();
-      const istNow = new Date(now.getTime());
-      eventTime = istNow.toISOString().slice(0, 19).replace("T", " ");
-    }
-    console.log(eventTime);
-    const operation = value.operation || "N/A";
-    const data = {
-      event_time: eventTime,
-      daemon: value.daemon,
-      operation: operation,
-      feature: value.feature || "",
-      version: value.version || "",
-      user: value.user || "",
-      server: value.server || "",
-      handle: value.handle ? parseInt(value.handle) : null,
-      licenses_used: value.licenses_used ? parseInt(value.licenses_used) : null,
-      licenses_total: value.licenses_total
-        ? parseInt(value.licenses_total)
-        : null,
-      raw_message: value.log || value.message || kafkaMessage.value.toString(),
-      kafka_topic: topic,
-      kafka_partition: partition,
-      kafka_offset: offset,
-      is_system_event: ["REREAD", "SHUTDOWN", "SERVER_EXIT", "START"].includes(
-        operation,
-      ),
-    };
-    console.log(data);
-    return data;
-  } catch (error) {
-    console.error("Error transforming message:", error.message);
-    metrics.errors++;
-    return null;
-  }
-}
-
-async function insertBatch() {
-  if (batch.length === 0) return;
-
-  const batchToInsert = [...batch];
-  batch = [];
-
-  if (batchTimer) {
-    clearTimeout(batchTimer);
-    batchTimer = null;
-  }
-
-  try {
-    const systemEvents = batchToInsert.filter((row) => row.is_system_event);
-    const normalEvents = batchToInsert.filter((row) => !row.is_system_event);
-
-    if (normalEvents.length > 0) {
-      await clickhouse.insert({
-        table: "flexlm_logs",
-        values: normalEvents.map(({ is_system_event, ...rest }) => rest),
-        format: "JSONEachRow",
-      });
-    }
-
-    for (const event of systemEvents) {
-      await clickhouse.insert({
-        table: "flexlm_logs",
-        values: [{ ...event, is_system_event: undefined }],
-        format: "JSONEachRow",
-      });
-
-      if (
-        event.operation === "REREAD" ||
-        event.operation === "SHUTDOWN" ||
-        event.operation === "SERVER_EXIT"
-      ) {
-        console.log(
-          `Revoking licenses for ${event.operation} at ${event.event_time}`,
-        );
-        await revokeAllLicenses(event.event_time);
-      }
-    }
-
-    metrics.batchesInserted++;
-    metrics.lastInsertTime = new Date();
-
-    console.log(
-      `Inserted: ${batchToInsert.length} rows ` +
-        `(${systemEvents.length} system, ${normalEvents.length} normal) ` +
-        `(Total: ${metrics.messagesProcessed}, Batches: ${metrics.batchesInserted})`,
-    );
-  } catch (error) {
-    console.error("Error inserting batch:", error.message);
-    console.error(error);
-    metrics.errors++;
-    batch.push(...batchToInsert);
-  }
-}
-
-async function addToBatch(row) {
-  if (!row) return;
-
-  batch.push(row);
-  metrics.messagesProcessed++;
-
-  if (batch.length >= CONFIG.batch.maxSize) {
-    await insertBatch();
-  } else if (batch.length === 1) {
-    batchTimer = setTimeout(insertBatch, CONFIG.batch.maxWaitMs);
-  }
-}
-
-async function run() {
-  try {
-    console.log(" Connecting to Kafka...");
-    await consumer.connect();
-    await admin.connect();
-    console.log(" Connected to Kafka");
-
-    console.log(" Connecting to ClickHouse...");
-    await clickhouse.ping();
-    console.log(" Connected to ClickHouse\n");
-    console.log(CONFIG.clickhouse.username);
-
-    knownTopics = (await admin.listTopics()).filter((t) =>
-      /^flexlm\.logs\.(?!fallback$).+/.test(t),
-    );
-
-    await consumer.subscribe({
-      topic: /^flexlm\.logs\.(?!fallback$).+/,
-      fromBeginning: false,
+    await clickhouse.query({
+      query,
     });
 
-    console.log("\n Consuming messages...");
+    sessionCount++;
     console.log(
-      `  Batch Config: ${CONFIG.batch.maxSize} messages or ${CONFIG.batch.maxWaitMs}ms\n`,
+      `[SESSION_CLOSED] ${session.daemon}/${session.feature}/${session.user_name} duration=${session.duration_sec}s`
     );
+  } catch (err) {
+    console.error("[SESSION_WRITE]", err.message);
+  }
+}
 
-    setInterval(async () => {
-      try {
-        const currentTopics = await admin.listTopics();
-        const matchingTopics = currentTopics.filter((t) =>
-          /^flexlm\.logs\.(?!fallback$).+/.test(t),
-        );
-        const hasNewTopic = matchingTopics.some(
-          (t) => !knownTopics.includes(t),
-        );
+function saveCheckpoint() {
+  try {
+    const checkpoint = {
+      timestamp: new Date().toISOString(),
+      activeSessions: Array.from(activeSessions.entries()),
+      messageCount,
+      sessionCount,
+    };
+    fs.writeFileSync(CHECKPOINT_FILE, JSON.stringify(checkpoint, null, 2));
+    console.log(`[CHECKPOINT] Saved ${activeSessions.size} active sessions`);
+  } catch (err) {
+    console.error("[CHECKPOINT_ERROR]", err.message);
+  }
+}
 
-        if (hasNewTopic) {
-          console.log("New topic detected. Restarting consumer...");
-          knownTopics = matchingTopics;
+function loadCheckpoint() {
+  try {
+    if (fs.existsSync(CHECKPOINT_FILE)) {
+      const data = JSON.parse(fs.readFileSync(CHECKPOINT_FILE, "utf8"));
+      data.activeSessions.forEach(([key, session]) => {
+        activeSessions.set(key, session);
+      });
+      messageCount = data.messageCount || 0;
+      sessionCount = data.sessionCount || 0;
+      console.log(`[CHECKPOINT] Restored ${activeSessions.size} active sessions`);
+    }
+  } catch (err) {
+    console.error("[CHECKPOINT_LOAD_ERROR]", err.message);
+  }
+}
 
-          await consumer.stop();
-          await consumer.subscribe({
-            topic: /^flexlm\.logs\.(?!fallback$).+/,
-            fromBeginning: false,
-          });
+function broadcastLiveUpdate(update) {
+  // Call the backend's global broadcast function
+  try {
+    // This would be called via HTTP or internal queue in production
+    console.log(`[LIVE_UPDATE] ${update.type}: ${JSON.stringify(update.data).substring(0, 80)}`);
+  } catch (err) {
+    console.error("[BROADCAST_ERROR]", err.message);
+  }
+}
 
-          await consumer.run({
-            eachMessage: async ({ topic, partition, message }) => {
-              const row = transformMessage(
-                message,
-                topic,
-                partition,
-                message.offset,
-              );
-              if (row) await addToBatch(row);
-            },
-          });
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }, 15000);
+async function start() {
+  try {
+    console.log("[CONSUMER] Starting FlexLM Kafka consumer...");
+    console.log(`[KAFKA] Brokers: ${KAFKA_BROKERS.join(",")}`);
+    console.log(`[CLICKHOUSE] Host: ${CLICKHOUSE_HOST}`);
 
+    await consumer.connect();
+    console.log("[KAFKA] Connected to Kafka");
+
+    // Subscribe to usage and system topics by pattern
+    await consumer.subscribe({
+      topics: [/^flexlm\.usage\..*/],
+      topicPattern: true,
+    });
+    console.log("[CONSUMER] Subscribed to /^flexlm\\.usage\\..*/");
+
+    // Load any checkpointed state
+    loadCheckpoint();
+
+    // Run consumer
     await consumer.run({
+      fromBeginning: true,
       eachMessage: async ({ topic, partition, message }) => {
-        const row = transformMessage(message, topic, partition, message.offset);
-        if (row) await addToBatch(row);
+        try {
+          messageCount++;
+          const event = JSON.parse(message.value.toString());
+
+          const user = event.user_name || event.user || "unknown";
+          const host = event.host_name || event.host || "unknown";
+
+          const sessionKey = generateSessionKey(
+            event.daemon,
+            event.feature,
+            user,
+            host
+          );
+
+          // Handle different operation types
+          if (event.operation === "OUT") {
+            // Open a session
+            activeSessions.set(sessionKey, {
+              daemon: event.daemon,
+              feature: event.feature,
+              user_name: user,
+              host_name: host,
+              started_at: event.event_time,
+              dedup_key:
+                message.key?.toString() ||
+                `${topic}:${partition}:${message.offset}`,
+            });
+
+            broadcastLiveUpdate({
+              type: "session_start",
+              data: {
+                daemon: event.daemon,
+                feature: event.feature,
+                user: event.user_name,
+              },
+            });
+
+            console.log(
+              `[OUT] ${event.daemon}/${event.feature}/${user}@${host}`
+            );
+          } else if (event.operation === "IN") {
+            // Close a session
+            const session = activeSessions.get(sessionKey);
+            if (session) {
+              const started = new Date(session.started_at).getTime();
+              const ended = new Date(event.event_time).getTime();
+              const durationSec = Math.floor((ended - started) / 1000);
+
+              await writeSession({
+                ...session,
+                ended_at: event.event_time,
+                duration_sec: Math.max(0, durationSec),
+              });
+
+              activeSessions.delete(sessionKey);
+
+              broadcastLiveUpdate({
+                type: "session_end",
+                data: {
+                  sessionKey,
+                  daemon: event.daemon,
+                  feature: event.feature,
+                },
+              });
+
+              console.log(
+                `[IN] ${event.daemon}/${event.feature}/${user}@${host} duration=${durationSec}s`
+              );
+            }
+          } else if (event.operation === "DENIED") {
+            // Log denial
+            broadcastLiveUpdate({
+              type: "denial",
+              data: {
+                daemon: event.daemon,
+                feature: event.feature,
+                user: event.user_name,
+                reason: event.reason,
+              },
+            });
+
+            console.log(
+              `[DENIED] ${event.daemon}/${event.feature}/${event.user_name}: ${event.reason}`
+            );
+          } else if (event.operation === "QUEUED") {
+            broadcastLiveUpdate({
+              type: "queued",
+              data: {
+                daemon: event.daemon,
+                feature: event.feature,
+                user: event.user_name,
+              },
+            });
+
+            console.log(
+              `[QUEUED] ${event.daemon}/${event.feature}/${event.user_name}`
+            );
+          }
+
+          // Checkpoint every 5 seconds
+          if (Date.now() - lastCheckpoint > 5000) {
+            saveCheckpoint();
+            lastCheckpoint = Date.now();
+          }
+        } catch (err) {
+          console.error(
+            `[PROCESS_ERROR] topic=${topic} partition=${partition} offset=${message.offset}`,
+            err.message
+          );
+        }
       },
     });
-  } catch (error) {
-    console.error("Fatal error:", error);
+  } catch (err) {
+    console.error("[FATAL_ERROR]", err);
     process.exit(1);
   }
 }
 
-async function shutdown() {
-  console.log("\n\n Shutting down...");
-
-  if (batch.length > 0) {
-    console.log(` Flushing remaining ${batch.length} messages...`);
-    await insertBatch();
-  }
-
+// Graceful shutdown
+process.on("SIGINT", async () => {
+  console.log("\n[SHUTDOWN] Received SIGINT, shutting down gracefully...");
+  saveCheckpoint();
   await consumer.disconnect();
-  await admin.disconnect();
-  await clickhouse.close();
-
-  console.log("\n Final Metrics:");
-  console.log(`   Messages: ${metrics.messagesProcessed}`);
-  console.log(`   Batches: ${metrics.batchesInserted}`);
-  console.log(`   Errors: ${metrics.errors}`);
-
-  console.log("\n Shutdown complete");
+  console.log("[SHUTDOWN] Complete. Metrics:");
+  console.log(`  Messages processed: ${messageCount}`);
+  console.log(`  Sessions closed: ${sessionCount}`);
+  console.log(`  Active sessions: ${activeSessions.size}`);
   process.exit(0);
-}
+});
 
-run().catch(console.error);
+process.on("SIGTERM", async () => {
+  console.log("\n[SHUTDOWN] Received SIGTERM, shutting down gracefully...");
+  saveCheckpoint();
+  await consumer.disconnect();
+  process.exit(0);
+});
+
+// Start the consumer
+start().catch((err) => {
+  console.error("[START_ERROR]", err);
+  process.exit(1);
+});

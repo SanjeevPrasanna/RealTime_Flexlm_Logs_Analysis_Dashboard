@@ -1,0 +1,5 @@
+vendors:
+  - name: cadence
+    log_file: /Users/sanjeevprasanna/projects/RealTimeLicenseMonitoringTool/EDA_Sample_Log/cadence.log
+  # Add all ~30 vendors here before production deployment
+  # Format: name (lowercase), log_file (absolute path)
